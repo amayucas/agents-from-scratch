@@ -1,0 +1,85 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Read package version
+        id: version
+        run: |
+          VERSION="$(python scripts/read_version.py)"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "Package version: ${VERSION}"
+
+      - name: Check whether this version is already released
+        id: released
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          TAG="v${VERSION}"
+          if git rev-parse "${TAG}" >/dev/null 2>&1; then
+            echo "exists=true" >> "${GITHUB_OUTPUT}"
+            echo "Tag ${TAG} already exists."
+          elif gh release view "${TAG}" >/dev/null 2>&1; then
+            echo "exists=true" >> "${GITHUB_OUTPUT}"
+            echo "GitHub Release ${TAG} already exists."
+          else
+            echo "exists=false" >> "${GITHUB_OUTPUT}"
+            echo "Version ${VERSION} has not been released."
+          fi
+
+      - name: Install dependencies
+        if: steps.released.outputs.exists == 'false'
+        run: uv sync --group dev
+
+      - name: Lint
+        if: steps.released.outputs.exists == 'false'
+        run: uv run ruff check .
+
+      - name: Format
+        if: steps.released.outputs.exists == 'false'
+        run: uv run ruff format --check .
+
+      - name: Type check
+        if: steps.released.outputs.exists == 'false'
+        run: uv run mypy
+
+      - name: Test
+        if: steps.released.outputs.exists == 'false'
+        run: uv run pytest
+
+      - name: Build package
+        if: steps.released.outputs.exists == 'false'
+        run: uv build
+
+      - name: Extract changelog notes
+        if: steps.released.outputs.exists == 'false'
+        run: python scripts/extract_changelog.py "${{ steps.version.outputs.version }}" > release-notes.md
+
+      - name: Create GitHub Release
+        if: steps.released.outputs.exists == 'false'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          gh release create "v${VERSION}" dist/* \
+            --title "v${VERSION}" \
+            --notes-file release-notes.md
